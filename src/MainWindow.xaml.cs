@@ -23,6 +23,9 @@ public partial class MainWindow : Window
         ShutdownBox.Text = s.ShutdownMinutes.ToString();
         ShutdownMode.IsChecked = s.Mode == PowerMode.Shutdown;
         HibernateMode.IsChecked = s.Mode == PowerMode.Hibernate;
+        Clock12.IsChecked = Clock.Use12;
+        Clock24.IsChecked = !Clock.Use12;
+        (StartBox.Text, EndBox.Text) = (Clock.Show(new TimeOnly(14, 0)), Clock.Show(new TimeOnly(15, 0)));
         SyncToggles();
         RefreshSlots();
         RefreshSync();
@@ -47,8 +50,8 @@ public partial class MainWindow : Window
         }
         var s = _app.Settings;
         NextHeading.Text = $"Next outage in {AlertWindow.Span(o.Start - now)}";
-        NextDetail.Text = $"{o.Start:dddd HH:mm} to {o.End:HH:mm}{(o.Place is null ? "" : ", " + o.Place)}. " + (handled ? "Already handled or skipped; no further action."
-            : $"Warning at {o.Start.AddMinutes(-s.NotifyMinutes):HH:mm}" + (s.AutoPowerOff && o.MayPowerOff ? $", power-off at {o.Start.AddMinutes(-s.ShutdownMinutes):HH:mm}." : s.AutoPowerOff ? ". These synced times only warn." : "."))
+        NextDetail.Text = $"{o.Start:dddd} {Clock.Show(o.Start)} to {Clock.Show(o.End)}{(o.Place is null ? "" : ", " + o.Place)}. " + (handled ? "Already handled or skipped; no further action."
+            : $"Warning at {Clock.Show(o.Start.AddMinutes(-s.NotifyMinutes))}" + (s.AutoPowerOff && o.MayPowerOff ? $", power-off at {Clock.Show(o.Start.AddMinutes(-s.ShutdownMinutes))}." : s.AutoPowerOff ? ". These synced times only warn." : "."))
             + (s.PracticeMode ? " Practice mode is on." : "");
     }
 
@@ -115,12 +118,13 @@ public partial class MainWindow : Window
 
         if (sync.CutsOf(p) is not { } cuts) { Line("Choose the hours above to get warnings.", 1); return row; }
         var today = DateTime.Today;
-        var list = sync.Outages(DateTime.Now, false, p).Where(o => o.End > today && o.Start < today.AddDays(1)).OrderBy(o => o.Start).Select(o => $"{o.Start:HH:mm}–{o.End:HH:mm}").ToList();
+        var list = sync.Outages(DateTime.Now, false, p).Where(o => o.End > today && o.Start < today.AddDays(1)).OrderBy(o => o.Start).Select(o => $"{Clock.Show(o.Start)}–{Clock.Show(o.End)}").ToList();
         Line(cuts.Length == 0 ? "No cut times are known yet." : list.Count == 0 ? "No cuts today." : "Today: " + string.Join(", ", list));
         if (_app.Settings.SyncedPowerOff && p.IsTrusted && sync.IsSettling(p, DateTime.UtcNow))
         {
+            var settled = (choice.TimesSince + SyncState.Settling).ToLocalTime();
             var line = new WrapPanel { Margin = new Thickness(28, 4, 0, 0) };
-            line.Children.Add(new TextBlock { Text = $"New times. They only warn until {(choice.TimesSince + SyncState.Settling).ToLocalTime():ddd HH:mm}.", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+            line.Children.Add(new TextBlock { Text = $"New times. They only warn until {settled:ddd} {Clock.Show(settled)}.", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
             var accept = new Button { Content = "Accept now" };
             accept.Click += (_, _) => Choose(p, true, choice.Level);
             line.Children.Add(accept);
@@ -153,34 +157,47 @@ public partial class MainWindow : Window
         foreach (var slot in _app.Settings.Slots.OrderBy(x => x.Start)) SlotList.Items.Add(slot);
     }
 
+    private void OnClock(object sender, RoutedEventArgs e)
+    {
+        bool twelve = Clock12.IsChecked == true;
+        if (twelve == Clock.Use12) return;
+        TimeOnly? start = Clock.TryRead(StartBox.Text, out var a) ? a : null, end = Clock.TryRead(EndBox.Text, out var b) ? b : null; // read before the change
+        Clock.Use12 = twelve;
+        if (start is { } from) StartBox.Text = Clock.Show(from);
+        if (end is { } to) EndBox.Text = Clock.Show(to);
+        _app.Change(() => _app.Settings.TwelveHourClock = twelve);
+        RefreshSlots();
+        RefreshSync();
+    }
+
     private void OnAdd(object sender, RoutedEventArgs e)
     {
-        if (!TimeOnly.TryParse(StartBox.Text, out var start) || !TimeOnly.TryParse(EndBox.Text, out var end) || start == end)
-        { Say("Enter two different times, such as 14:00 and 15:00."); return; }
+        if (!Clock.TryRead(StartBox.Text, out var start) || !Clock.TryRead(EndBox.Text, out var end) || start == end)
+        { Say(Clock.Use12 ? "Enter two different times with AM or PM, such as 2:00 PM and 3:00 PM." : "Enter two different times, such as 14:00 and 15:00.", AddFeedback); return; }
 
         var slot = new OutageSlot { Start = start, DurationMinutes = (int)(end - start).TotalMinutes }; // TimeOnly wraps past midnight
         if (Once.IsChecked == true)
         {
             if (OnceDate.SelectedDate is not { } date || date.Date + start.ToTimeSpan() <= DateTime.Now)
-            { Say("Pick a date and time in the future."); return; }
+            { Say("Pick a date and time in the future.", AddFeedback); return; }
             slot.Date = DateOnly.FromDateTime(date);
         }
         else
         {
             slot.Days = DayPanel.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (DayOfWeek)c.Tag).ToList();
-            if (slot.Days.Count == 0) { Say("Pick at least one day."); return; }
+            if (slot.Days.Count == 0) { Say("Pick at least one day.", AddFeedback); return; }
         }
         _app.Settings.Slots.RemoveAll(x => x.Date is { } d && d < DateOnly.FromDateTime(DateTime.Today)); // tidy up past one-offs
         _app.Settings.Slots.Add(slot);
-        Persist("Outage added.");
+        Persist("Outage added.", AddFeedback);
         RefreshSlots();
     }
 
     private void OnRemove(object sender, RoutedEventArgs e)
     {
-        if (SlotList.SelectedItem is not OutageSlot slot) { Say("Select an outage to remove."); return; }
+        if (SlotList.SelectedItem is not OutageSlot slot) { Say("Select an outage to remove.", AddFeedback); return; }
         _app.Settings.Slots.Remove(slot);
-        Persist("Outage removed.");
+        Persist("Outage removed.", AddFeedback);
         RefreshSlots();
     }
 
@@ -198,13 +215,18 @@ public partial class MainWindow : Window
         Persist("Settings saved.");
     }
 
-    private void Persist(string done)
+    private void Persist(string done, TextBlock? where = null)
     {
-        try { _app.Settings.Save(); Say(done); }
-        catch (Exception e) { Say("Could not save: " + e.Message); }
+        try { _app.Settings.Save(); Say(done, where); }
+        catch (Exception e) { Say("Could not save: " + e.Message, where); }
     }
 
-    private void Say(string text) => Feedback.Text = text;
+    /// <summary>Shows a message next to the button that caused it.</summary>
+    private void Say(string text, TextBlock? where = null)
+    {
+        Feedback.Text = AddFeedback.Text = "";
+        (where ?? Feedback).Text = text;
+    }
 
     protected override void OnClosing(CancelEventArgs e)
     {

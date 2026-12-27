@@ -37,7 +37,7 @@ public sealed class OutageSlot
         string when = Date is { } d ? d.ToString("ddd d MMM yyyy")
             : Days.Count == 7 ? "Every day"
             : string.Join(", ", Days.OrderBy(x => ((int)x + 6) % 7).Select(x => x.ToString()[..3]));
-        return $"{Start:HH\\:mm} – {Start.AddMinutes(DurationMinutes):HH\\:mm}   {when}";
+        return $"{Clock.Show(Start)} – {Clock.Show(Start.AddMinutes(DurationMinutes))}   {when}";
     }
 }
 

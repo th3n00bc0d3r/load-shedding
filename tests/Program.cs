@@ -110,6 +110,16 @@ Check("warn-only times never act", Enumerable.Range(1, 14 * 60).All(i => watch.T
 ws.SyncedPowerOff = true;
 Check("allowing power-off late warns again first", watch.Tick(At(12, 59, 1), ws, wsync) is { Step: Step.Warn } late && late.ActAt == At(13, 0, 1));
 
+string? Read(string s, bool twelve) { Clock.Use12 = twelve; return Clock.TryRead(s, out var t) ? t.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture) : null; }
+string Shown(int h, int m, bool twelve) { Clock.Use12 = twelve; return Clock.Show(new TimeOnly(h, m)); }
+Check("clock: shows both ways", (Shown(14, 5, false), Shown(14, 5, true), Shown(0, 0, true), Shown(12, 30, true)) == ("14:05", "2:05 PM", "12:00 AM", "12:30 PM"));
+foreach (var twelve in new[] { false, true })
+    Check($"clock: reads clear times ({(twelve ? 12 : 24)}-hour)", (Read("14:00", twelve), Read("2:00 PM", twelve), Read(" 2pm ", twelve), Read("12 a.m.", twelve), Read("12:15pm", twelve), Read("0:30", twelve)) == ("14:00", "14:00", "14:00", "00:00", "12:15", "00:30"));
+Check("clock: 2:00 alone is 2 in the morning on the 24-hour clock", Read("2:00", false) == "02:00");
+Check("clock: 2:00 alone is refused on the 12-hour clock", Read("2:00", true) is null && Read("12:30", true) is null);
+Check("clock: nonsense is refused", new[] { "", "25:00", "14:60", "14 PM", "0 AM", "13:00 PM", "2", "abc", "2:0" }.All(x => Read(x, false) is null && Read(x, true) is null));
+Check("clock: every minute reads back", new[] { false, true }.All(c => Enumerable.Range(0, 1440).All(i => Read(Shown(i / 60, i % 60, c), c) == Shown(i / 60, i % 60, false))));
+
 Check("update: reads a release", Updates.Read("""{"tag_name":"v1.10.0"}""") == new Version(1, 10, 0) && Updates.Read("""{"tag_name":"v1.10.0"}""") > new Version(1, 9, 9));
 Check("update: this version is not newer than itself", Updates.Read($"{{\"tag_name\":\"v{Updates.Current}\"}}") == Updates.Current);
 Check("update: anything else is ignored", new[] { "", "[]", "{}", "<html>", """{"tag_name":5}""", """{"tag_name":"nightly"}""" }.All(j => Updates.Read(j) is null));

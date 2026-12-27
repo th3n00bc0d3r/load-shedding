@@ -17,6 +17,8 @@ public sealed class AppSettings
     public PowerMode Mode { get; set; } = PowerMode.Shutdown;
     /// <summary>Practice mode: go through the motions, but touch no app and never power off.</summary>
     public bool PracticeMode { get; set; }
+    /// <summary>Show times as 2:00 PM (true) or 14:00 (false). Null: as Windows does.</summary>
+    public bool? TwelveHourClock { get; set; }
     /// <summary>Ask GitHub once a day whether there is a newer version.</summary>
     public bool CheckForUpdates { get; set; } = true;
     /// <summary>The version the user was already told about.</summary>

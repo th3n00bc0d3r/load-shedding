@@ -44,7 +44,7 @@ internal static class TrayMenu
         title.Children.Add(new TextBlock
         {
             FontSize = 12, Opacity = 0.7, Margin = new Thickness(0, 2, 0, 0),
-            Text = next is { } n ? $"{n.Start:dddd HH:mm} to {n.End:HH:mm}" : "Open the app to add your times",
+            Text = next is { } n ? $"{n.Start:dddd} {Clock.Show(n.Start)} to {Clock.Show(n.End)}" : "Open the app to add your times",
         });
         menu.Items.Add(new MenuItem { Header = title, IsHitTestVisible = false, Focusable = false }); // a heading, not a command
         menu.Items.Add(new Separator());

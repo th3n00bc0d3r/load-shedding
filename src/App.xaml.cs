@@ -53,6 +53,7 @@ public partial class App : Application
 
         SessionEnding += (_, _) => Exiting = true;
         Settings = AppSettings.Load();
+        Clock.Use12 = Settings.TwelveHourClock ?? Clock.WindowsUses12;
         Sync = SyncState.Load();
         Microsoft.Win32.SystemEvents.PowerModeChanged += (_, m) => { if (m.Mode == Microsoft.Win32.PowerModes.Resume) _nextSync = DateTime.UtcNow.AddSeconds(15); };
         using var icon = GetResourceStream(new Uri("pack://application:,,,/app.ico")).Stream;
@@ -151,7 +152,7 @@ public partial class App : Application
             {
                 SyncResult.SignedOut => "You were signed out. The last times stay in use; sign in again to keep them up to date.",
                 SyncResult.Offline => "Could not reach loadshedding.tech. The last times stay in use.",
-                _ => $"Up to date, {DateTime.Now:HH:mm}.",
+                _ => $"Up to date, {Clock.Show(DateTime.Now)}.",
             };
             if (result is SyncResult.Updated or SyncResult.Unchanged) SaveSync();
             if (news.Count > 0) { Log.Write(string.Join(" ", news)); Toast("Synced times changed", string.Join(" ", news) + " New times only warn for 12 hours, unless you accept them in the app."); }
@@ -169,7 +170,7 @@ public partial class App : Application
     public void SetSkipped(Outage o, bool skip)
     {
         Change(() => Settings.HandledOutage = skip ? o.Start : null);
-        if (skip) Toast("Outage skipped", $"This PC stays on for the {o.Start:HH:mm} outage.");
+        if (skip) Toast("Outage skipped", $"This PC stays on for the {Clock.Show(o.Start)} outage.");
     }
 
     public void ShowAbout(bool check = false)
@@ -208,7 +209,7 @@ public partial class App : Application
         var r = _monitor.Tick(now, Settings, Sync);
         bool handled = r.Next is { } n && Settings.HandledOutage == n.Start;
         _main?.ShowNext(r.Next, now, handled);
-        _tray!.Text = r.Next is { } o ? $"Load Shedding: next outage {o.Start:ddd HH:mm}" : "Load Shedding: no outages scheduled";
+        _tray!.Text = r.Next is { } o ? $"Load Shedding: next outage {o.Start:ddd} {Clock.Show(o.Start)}" : "Load Shedding: no outages scheduled";
 
         // The outage began, was skipped, or the schedule was edited.
         if (_alert is not null && (_alertFor != r.Next?.Start || handled)) CloseAlert();

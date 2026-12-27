@@ -12,6 +12,8 @@ Made for Windows 11. It also installs on Windows 10 (version 2004 or later, 64-b
 ## Use
 The app sits by the clock. Left-click the icon to open it, right-click for options (skip next outage, automatic power-off, practice mode, start with Windows, check for updates, about, quit). Closing the window keeps it running; only Quit stops it.
 
+Times can be shown as 14:00 or 2:00 PM (*Settings*, *Show times as*). You can type either; with the 12-hour clock, add AM or PM.
+
 ## What happens (times are adjustable)
 1. **15 minutes before:** a warning with a countdown, *Skip this time* and *Power off now*.
 2. **10 minutes before:** it presses Save in known apps, asks every app to close normally, then shuts down.
