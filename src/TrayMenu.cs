@@ -57,7 +57,10 @@ internal static class TrayMenu
         menu.Items.Add(Toggle("Practice mode", s.PracticeMode, on => app.Change(() => s.PracticeMode = on)));
         menu.Items.Add(Toggle("Start with Windows", Startup.Enabled, on => app.Change(() => Startup.Enabled = on)));
         menu.Items.Add(new Separator());
-        menu.Items.Add(Item("About", app.ShowAbout, glyph: "\uE946"));
+        menu.Items.Add(app.NewVersion is { } v
+            ? Item($"Download version {v}", app.DownloadUpdate, glyph: "\uE896")
+            : Item("Check for updates", () => app.ShowAbout(check: true), glyph: "\uE895"));
+        menu.Items.Add(Item("About", () => app.ShowAbout(), glyph: "\uE946"));
         menu.Items.Add(Item("Quit", app.Quit, glyph: "\uE7E8"));
         return menu;
     }

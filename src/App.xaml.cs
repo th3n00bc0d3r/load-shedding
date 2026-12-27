@@ -21,7 +21,7 @@ public partial class App : Application
     private AlertWindow? _alert;
     private DateTime? _alertFor;
     private bool _busy, _syncing;
-    private DateTime _nextSync; // UTC
+    private DateTime _nextSync, _nextUpdateCheck = DateTime.UtcNow.AddSeconds(Updates.Testing ? 2 : 120); // UTC
     private CancellationTokenSource? _signIn;
     private readonly SyncClient _client = new();
 
@@ -31,6 +31,8 @@ public partial class App : Application
     public bool SigningIn => _signIn is not null;
     /// <summary>How the last sync went, for the main window.</summary>
     public string SyncStatus { get; private set; } = "";
+    /// <summary>A newer version than this one, once found.</summary>
+    public Version? NewVersion { get; private set; }
     public bool Exiting { get; private set; }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -81,6 +83,30 @@ public partial class App : Application
         _main?.SyncToggles();
         Tick();
     }
+
+    /// <summary>Looks for a newer version. Returns false when GitHub could not be reached.</summary>
+    public async Task<bool> CheckForUpdatesAsync()
+    {
+        _nextUpdateCheck = DateTime.UtcNow.AddHours(3);
+        if (await Updates.NewestAsync() is not { } newest) return false;
+        _nextUpdateCheck = DateTime.UtcNow.AddHours(23 + Random.Shared.NextDouble() * 2);
+        NewVersion = newest > Updates.Current ? newest : null;
+        return true;
+    }
+
+    private async Task CheckQuietlyAsync()
+    {
+        try
+        {
+            if (!await CheckForUpdatesAsync() || NewVersion is not { } v || Settings.AnnouncedVersion == v.ToString()) return;
+            Settings.AnnouncedVersion = v.ToString();
+            Settings.Save();
+            Toast($"Version {v} is ready", "Right-click the Load Shedding icon to download it.");
+        }
+        catch (Exception e) { Log.Write(e.ToString()); }
+    }
+
+    public void DownloadUpdate() => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Updates.Download) { UseShellExecute = true });
 
     /// <summary>Signs in through the browser. Pressing the button again while waiting cancels.</summary>
     public async Task SignInAsync()
@@ -146,15 +172,16 @@ public partial class App : Application
         if (skip) Toast("Outage skipped", $"This PC stays on for the {o.Start:HH:mm} outage.");
     }
 
-    public void ShowAbout()
+    public void ShowAbout(bool check = false)
     {
         if (_about is null)
         {
-            _about = new AboutWindow();
+            _about = new AboutWindow(this);
             _about.Closed += (_, _) => _about = null;
             _about.Show();
         }
         _about.Activate();
+        if (check) _about.Check();
     }
 
     public void ShowMain()
@@ -177,6 +204,7 @@ public partial class App : Application
         if (_busy) return;
         var now = DateTime.Now;
         if (SignedIn && DateTime.UtcNow >= _nextSync) _ = SyncNowAsync();
+        if (Settings.CheckForUpdates && _alert is null && DateTime.UtcNow >= _nextUpdateCheck) { _nextUpdateCheck = DateTime.MaxValue; _ = CheckQuietlyAsync(); }
         var r = _monitor.Tick(now, Settings, Sync);
         bool handled = r.Next is { } n && Settings.HandledOutage == n.Start;
         _main?.ShowNext(r.Next, now, handled);

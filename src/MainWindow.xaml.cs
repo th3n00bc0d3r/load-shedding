@@ -34,6 +34,7 @@ public partial class MainWindow : Window
         AutoBox.IsChecked = _app.Settings.AutoPowerOff;
         PracticeBox.IsChecked = _app.Settings.PracticeMode;
         StartupBox.IsChecked = Startup.Enabled;
+        UpdatesBox.IsChecked = _app.Settings.CheckForUpdates;
     }
 
     public void ShowNext(Outage? next, DateTime now, bool handled)
@@ -193,6 +194,7 @@ public partial class MainWindow : Window
         s.Mode = HibernateMode.IsChecked == true ? PowerMode.Hibernate : PowerMode.Shutdown;
         s.PracticeMode = PracticeBox.IsChecked == true;
         Startup.Enabled = StartupBox.IsChecked == true;
+        s.CheckForUpdates = UpdatesBox.IsChecked == true;
         Persist("Settings saved.");
     }
 

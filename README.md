@@ -10,7 +10,7 @@ The installer is not signed yet, so Windows may show "Windows protected your PC"
 Made for Windows 11. It also installs on Windows 10 (version 2004 or later, 64-bit), but has not been tested there. To remove it, use *Installed apps* in Windows Settings; your outage times stay in `%APPDATA%\LoadShedding`.
 
 ## Use
-The app sits by the clock. Left-click the icon to open it, right-click for options (skip next outage, automatic power-off, practice mode, start with Windows, about, quit). Closing the window keeps it running; only Quit stops it.
+The app sits by the clock. Left-click the icon to open it, right-click for options (skip next outage, automatic power-off, practice mode, start with Windows, check for updates, about, quit). Closing the window keeps it running; only Quit stops it.
 
 ## What happens (times are adjustable)
 1. **15 minutes before:** a warning with a countdown, *Skip this time* and *Power off now*.
@@ -30,6 +30,9 @@ Synced times could be wrong, so the app limits what they can do, whatever the se
 - Where they overlap with times you entered yourself, yours win.
 
 The app sends the server its sign-in token and, once, the name of the PC. It never sends which apps you have open or when the PC was shut down.
+
+## Updates
+Once a day the app asks GitHub whether there is a newer version and tells you once. It never downloads or installs anything by itself. Turn this off under *Settings*, or check yourself with *Check for updates* in the right-click menu.
 
 ## Limits
 - It must be running. Tick *Start with Windows*.

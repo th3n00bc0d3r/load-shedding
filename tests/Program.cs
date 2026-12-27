@@ -110,6 +110,10 @@ Check("warn-only times never act", Enumerable.Range(1, 14 * 60).All(i => watch.T
 ws.SyncedPowerOff = true;
 Check("allowing power-off late warns again first", watch.Tick(At(12, 59, 1), ws, wsync) is { Step: Step.Warn } late && late.ActAt == At(13, 0, 1));
 
+Check("update: reads a release", Updates.Read("""{"tag_name":"v1.10.0"}""") == new Version(1, 10, 0) && Updates.Read("""{"tag_name":"v1.10.0"}""") > new Version(1, 9, 9));
+Check("update: this version is not newer than itself", Updates.Read($"{{\"tag_name\":\"v{Updates.Current}\"}}") == Updates.Current);
+Check("update: anything else is ignored", new[] { "", "[]", "{}", "<html>", """{"tag_name":5}""", """{"tag_name":"nightly"}""" }.All(j => Updates.Read(j) is null));
+
 Check("settings round-trip", AppSettings.Parse(Cfg().ToJson()).ToJson() == Cfg().ToJson());
 
 var dir = Directory.CreateTempSubdirectory("loadshedding-test").FullName;

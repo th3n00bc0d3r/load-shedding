@@ -17,6 +17,10 @@ public sealed class AppSettings
     public PowerMode Mode { get; set; } = PowerMode.Shutdown;
     /// <summary>Practice mode: go through the motions, but touch no app and never power off.</summary>
     public bool PracticeMode { get; set; }
+    /// <summary>Ask GitHub once a day whether there is a newer version.</summary>
+    public bool CheckForUpdates { get; set; } = true;
+    /// <summary>The version the user was already told about.</summary>
+    public string? AnnouncedVersion { get; set; }
     /// <summary>How long apps get to close before falling back to hibernation.</summary>
     public int CloseTimeoutSeconds { get; set; } = 90;
     /// <summary>Start time of the outage already skipped or acted on.</summary>
