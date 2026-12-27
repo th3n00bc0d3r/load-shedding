@@ -1,0 +1,11 @@
+bin/
+obj/
+*.exe
+creds.txt
+*.secret
+.env
+.env.*
+!.env.example
+# internal planning, not for the public repo
+plan.md
+progress.md

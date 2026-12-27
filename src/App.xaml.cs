@@ -1,0 +1,201 @@
+using System.Media;
+using System.Windows;
+using System.Windows.Threading;
+using LoadShedding.Core;
+using Forms = System.Windows.Forms;
+
+namespace LoadShedding;
+
+public partial class App : Application
+{
+    // One instance per settings folder; a custom folder (used for testing) gets its own.
+    private static readonly string InstanceName = "LoadShedding.SingleInstance"
+        + Environment.GetEnvironmentVariable("LOADSHEDDING_DATA")?.Replace('\\', '/');
+    private readonly OutageMonitor _monitor = new();
+    private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private Mutex? _mutex;
+    private EventWaitHandle? _showSignal;
+    private Forms.NotifyIcon? _tray;
+    private MainWindow? _main;
+    private AboutWindow? _about;
+    private AlertWindow? _alert;
+    private DateTime? _alertFor;
+    private bool _busy;
+
+    public AppSettings Settings { get; private set; } = new();
+    public bool Exiting { get; private set; }
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        base.OnStartup(e);
+        _mutex = new Mutex(true, InstanceName, out bool isFirst);
+        _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, InstanceName + ".Show");
+        if (!isFirst) { _showSignal.Set(); Shutdown(); return; }
+        ThreadPool.RegisterWaitForSingleObject(_showSignal, (_, _) => Dispatcher.BeginInvoke(ShowMain), null, -1, false);
+
+        SessionEnding += (_, _) => Exiting = true;
+        Settings = AppSettings.Load();
+        using var icon = GetResourceStream(new Uri("pack://application:,,,/app.ico")).Stream;
+        _tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(icon, Forms.SystemInformation.SmallIconSize), Text = "Load Shedding", Visible = true };
+        _tray.MouseUp += (_, e) =>
+        {
+            if (e.Button == Forms.MouseButtons.Left) ShowMain();
+            if (e.Button == Forms.MouseButtons.Right) TrayMenu.Open(this, Schedule.Next(Settings.Slots, DateTime.Now));
+        };
+
+        _ = TrayVisibility.ShowByClockAsync();
+
+        _timer.Tick += (_, _) => Tick();
+        _timer.Start();
+        if (!e.Args.Contains("--tray")) ShowMain();
+        Tick();
+    }
+
+    protected override void OnExit(ExitEventArgs e) { _tray?.Dispose(); base.OnExit(e); }
+
+    public void Quit() { Exiting = true; Shutdown(); }
+
+    /// <summary>Applies a change made from the tray menu.</summary>
+    public void Change(Action change)
+    {
+        try { change(); Settings.Save(); }
+        catch (Exception e) { Log.Write(e.ToString()); Toast("Could not save that change", e.Message); }
+        _main?.SyncToggles();
+        Tick();
+    }
+
+    public void SetSkipped(Outage o, bool skip)
+    {
+        Change(() => Settings.HandledOutage = skip ? o.Start : null);
+        if (skip) Toast("Outage skipped", $"This PC stays on for the {o.Start:HH:mm} outage.");
+    }
+
+    public void ShowAbout()
+    {
+        if (_about is null)
+        {
+            _about = new AboutWindow();
+            _about.Closed += (_, _) => _about = null;
+            _about.Show();
+        }
+        _about.Activate();
+    }
+
+    public void ShowMain()
+    {
+        _main ??= new MainWindow(this);
+        _main.Show();
+        if (_main.WindowState == WindowState.Minimized) _main.WindowState = WindowState.Normal;
+        _main.Activate();
+    }
+
+    public void Toast(string heading, string text)
+    {
+        var toast = new AlertWindow();
+        toast.Message(heading, text, TimeSpan.FromSeconds(6));
+        toast.Show();
+    }
+
+    private void Tick()
+    {
+        if (_busy) return;
+        var now = DateTime.Now;
+        var r = _monitor.Tick(now, Settings);
+        bool handled = r.Next is { } n && Settings.HandledOutage == n.Start;
+        _main?.ShowNext(r.Next, now, handled);
+        _tray!.Text = r.Next is { } o ? $"Load Shedding: next outage {o.Start:ddd HH:mm}" : "Load Shedding: no outages scheduled";
+
+        // The outage began, was skipped, or the schedule was edited.
+        if (_alert is not null && (_alertFor != r.Next?.Start || handled)) CloseAlert();
+
+        if (r.Step == Step.Warn) Warn(r.Next!.Value);
+        if (r.Step == Step.Act) { _ = PowerOffAsync(r.Next!.Value); return; }
+        if (_alert is not null) _alert.Countdown(r.Next!.Value, r.ActAt, Settings, now);
+    }
+
+    private void Warn(Outage o)
+    {
+        CloseAlert();
+        Log.Write($"Warning shown for outage at {o.Start:g}.");
+        _alertFor = o.Start;
+        _alert = NewAlert();
+        _alert.SkipClicked += () => { MarkHandled(o); Log.Write("Skipped by user."); CloseAlert(); };
+        _alert.NowClicked += () => _ = PowerOffAsync(o);
+        _alert.Show();
+        SystemSounds.Exclamation.Play();
+    }
+
+    private AlertWindow NewAlert()
+    {
+        var alert = new AlertWindow();
+        // Closing the warning with X only hides it; a closed WPF window can never be shown again.
+        alert.Closed += (_, _) => { if (_alert == alert) _alert = null; };
+        return alert;
+    }
+
+    private void CloseAlert() { _alert?.Close(); _alert = null; _alertFor = null; }
+
+    private void MarkHandled(Outage o)
+    {
+        Settings.HandledOutage = o.Start;
+        try { Settings.Save(); } catch (Exception e) { Log.Write("Could not save settings: " + e.Message); }
+    }
+
+    private async Task PowerOffAsync(Outage o)
+    {
+        if (_busy) return;
+        _busy = true;
+        MarkHandled(o);
+        using var cancel = new CancellationTokenSource();
+        var alert = _alert ??= NewAlert();
+        alert.Working(cancel);
+        alert.Show();
+        string? problem = null;
+        try { problem = await SaveAndPowerOffAsync(alert, cancel.Token); }
+        catch (OperationCanceledException) { Log.Write("Cancelled by user."); }
+        catch (Exception e) { Log.Write(e.ToString()); problem = "Something went wrong: " + e.Message; }
+
+        if (problem is not null)
+        {
+            Log.Write(problem);
+            SystemSounds.Hand.Play();
+            if (!alert.IsLoaded) { alert = NewAlert(); alert.Show(); }
+            alert.Message(Settings.PracticeMode ? "Practice run finished" : "Please check your PC", problem);
+            _alert = null; // stays on screen until the user closes it
+        }
+        else CloseAlert();
+        _busy = false;
+    }
+
+    /// <summary>Returns a message to show the user, or null when done.</summary>
+    private async Task<string?> SaveAndPowerOffAsync(AlertWindow alert, CancellationToken ct)
+    {
+        var progress = new Progress<string>(alert.Status);
+        var saver = new WorkloadSaver(Settings);
+        if (Settings.PracticeMode)
+        {
+            var apps = saver.OpenWindows().Select(w => w.Process).Distinct().ToList();
+            return $"Nothing was closed. For real, I would now save your work and {(Settings.Mode == PowerMode.Shutdown ? "shut down" : "hibernate")}. "
+                 + $"Open apps: {(apps.Count == 0 ? "none" : string.Join(", ", apps))}.";
+        }
+
+        await saver.SaveAsync(progress, ct);
+        if (Settings.Mode == PowerMode.Shutdown)
+        {
+            var stuck = await saver.CloseAsync(progress, ct);
+            ct.ThrowIfCancellationRequested();
+            if (stuck.Count == 0)
+            {
+                Log.Write("All apps closed; shutting down.");
+                return Power.Shutdown() ? null : "Windows refused to shut down. Please shut down manually.";
+            }
+            Log.Write("Still open, so hibernating instead: " + string.Join(", ", stuck.Select(w => w.Process).Distinct()));
+        }
+
+        ct.ThrowIfCancellationRequested();
+        alert.Status("Hibernating. Your open apps will be back when you switch on.");
+        await Task.Delay(1500, ct);
+        return Power.CanHibernate && Power.Hibernate() ? null
+            : "Some apps are still open and this PC could not hibernate. Save your work and shut down manually now.";
+    }
+}
