@@ -14,7 +14,7 @@ public partial class App : Application
     private readonly OutageMonitor _monitor = new();
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private Mutex? _mutex;
-    private EventWaitHandle? _showSignal;
+    private EventWaitHandle? _showSignal, _quitSignal;
     private Forms.NotifyIcon? _tray;
     private MainWindow? _main;
     private AboutWindow? _about;
@@ -28,10 +28,18 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (e.Args.Contains("--quit")) // used by the installer
+        {
+            if (EventWaitHandle.TryOpenExisting(InstanceName + ".Quit", out var running)) running.Set();
+            Shutdown();
+            return;
+        }
         _mutex = new Mutex(true, InstanceName, out bool isFirst);
         _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, InstanceName + ".Show");
         if (!isFirst) { _showSignal.Set(); Shutdown(); return; }
         ThreadPool.RegisterWaitForSingleObject(_showSignal, (_, _) => Dispatcher.BeginInvoke(ShowMain), null, -1, false);
+        _quitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, InstanceName + ".Quit");
+        ThreadPool.RegisterWaitForSingleObject(_quitSignal, (_, _) => Dispatcher.BeginInvoke(Quit), null, -1, true);
 
         SessionEnding += (_, _) => Exiting = true;
         Settings = AppSettings.Load();

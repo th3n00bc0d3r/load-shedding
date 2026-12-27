@@ -7,7 +7,7 @@
     <!-- The name Windows shows in the taskbar, Task Manager and file properties -->
     <AssemblyTitle>Load Shedding</AssemblyTitle>
     <Product>Load Shedding</Product>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
