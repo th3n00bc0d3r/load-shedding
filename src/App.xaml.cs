@@ -20,9 +20,17 @@ public partial class App : Application
     private AboutWindow? _about;
     private AlertWindow? _alert;
     private DateTime? _alertFor;
-    private bool _busy;
+    private bool _busy, _syncing;
+    private DateTime _nextSync; // UTC
+    private CancellationTokenSource? _signIn;
+    private readonly SyncClient _client = new();
 
     public AppSettings Settings { get; private set; } = new();
+    public SyncState Sync { get; private set; } = new();
+    public bool SignedIn => _client.SignedIn;
+    public bool SigningIn => _signIn is not null;
+    /// <summary>How the last sync went, for the main window.</summary>
+    public string SyncStatus { get; private set; } = "";
     public bool Exiting { get; private set; }
 
     protected override void OnStartup(StartupEventArgs e)
@@ -43,12 +51,14 @@ public partial class App : Application
 
         SessionEnding += (_, _) => Exiting = true;
         Settings = AppSettings.Load();
+        Sync = SyncState.Load();
+        Microsoft.Win32.SystemEvents.PowerModeChanged += (_, m) => { if (m.Mode == Microsoft.Win32.PowerModes.Resume) _nextSync = DateTime.UtcNow.AddSeconds(15); };
         using var icon = GetResourceStream(new Uri("pack://application:,,,/app.ico")).Stream;
         _tray = new Forms.NotifyIcon { Icon = new System.Drawing.Icon(icon, Forms.SystemInformation.SmallIconSize), Text = "Load Shedding", Visible = true };
         _tray.MouseUp += (_, e) =>
         {
             if (e.Button == Forms.MouseButtons.Left) ShowMain();
-            if (e.Button == Forms.MouseButtons.Right) TrayMenu.Open(this, Schedule.Next(Settings.Slots, DateTime.Now));
+            if (e.Button == Forms.MouseButtons.Right) TrayMenu.Open(this, Schedule.Next(Settings, Sync, DateTime.Now));
         };
 
         _ = TrayVisibility.ShowByClockAsync();
@@ -70,6 +80,64 @@ public partial class App : Application
         catch (Exception e) { Log.Write(e.ToString()); Toast("Could not save that change", e.Message); }
         _main?.SyncToggles();
         Tick();
+    }
+
+    /// <summary>Signs in through the browser. Pressing the button again while waiting cancels.</summary>
+    public async Task SignInAsync()
+    {
+        if (_signIn is not null) { _signIn.Cancel(); return; }
+        using var cancel = _signIn = new CancellationTokenSource(TimeSpan.FromMinutes(20));
+        SyncStatus = "Finish signing in in your browser, then choose Connect.";
+        _main?.RefreshSync();
+        try
+        {
+            await _client.SignInAsync(url => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }), Environment.MachineName, cancel.Token);
+            SyncStatus = "Connected.";
+            Sync.Version = null;
+        }
+        catch (OperationCanceledException) { SyncStatus = "Sign-in was cancelled."; }
+        catch (Exception e) { Log.Write(e.ToString()); SyncStatus = "Sign-in did not work. Check your internet connection and try again."; }
+        _signIn = null;
+        if (SignedIn) { await SyncNowAsync(); ShowMain(); }
+        _main?.RefreshSync();
+    }
+
+    public async Task SignOutAsync()
+    {
+        await _client.SignOutAsync();
+        Sync = new();
+        SaveSync();
+        SyncStatus = "Signed out. Synced times were removed from this PC.";
+        _main?.RefreshSync();
+    }
+
+    public async Task SyncNowAsync()
+    {
+        if (_syncing) return;
+        _syncing = true;
+        _nextSync = DateTime.UtcNow.AddMinutes(13 + Random.Shared.NextDouble() * 4); // spread out, so PCs do not all ask at once
+        try
+        {
+            var asked = Sync;
+            var (result, news) = await _client.SyncAsync(asked);
+            if (asked != Sync) return; // signed out meanwhile
+            SyncStatus = result switch
+            {
+                SyncResult.SignedOut => "You were signed out. The last times stay in use; sign in again to keep them up to date.",
+                SyncResult.Offline => "Could not reach loadshedding.tech. The last times stay in use.",
+                _ => $"Up to date, {DateTime.Now:HH:mm}.",
+            };
+            if (result is SyncResult.Updated or SyncResult.Unchanged) SaveSync();
+            if (news.Count > 0) { Log.Write(string.Join(" ", news)); Toast("Synced times changed", string.Join(" ", news) + " New times only warn for 12 hours, unless you accept them in the app."); }
+            _main?.RefreshSync();
+        }
+        catch (Exception e) { Log.Write(e.ToString()); }
+        finally { _syncing = false; }
+    }
+
+    public void SaveSync()
+    {
+        try { Sync.Save(); } catch (Exception e) { Log.Write("Could not save synced times: " + e.Message); }
     }
 
     public void SetSkipped(Outage o, bool skip)
@@ -108,7 +176,8 @@ public partial class App : Application
     {
         if (_busy) return;
         var now = DateTime.Now;
-        var r = _monitor.Tick(now, Settings);
+        if (SignedIn && DateTime.UtcNow >= _nextSync) _ = SyncNowAsync();
+        var r = _monitor.Tick(now, Settings, Sync);
         bool handled = r.Next is { } n && Settings.HandledOutage == n.Start;
         _main?.ShowNext(r.Next, now, handled);
         _tray!.Text = r.Next is { } o ? $"Load Shedding: next outage {o.Start:ddd HH:mm}" : "Load Shedding: no outages scheduled";
@@ -117,14 +186,20 @@ public partial class App : Application
         if (_alert is not null && (_alertFor != r.Next?.Start || handled)) CloseAlert();
 
         if (r.Step == Step.Warn) Warn(r.Next!.Value);
-        if (r.Step == Step.Act) { _ = PowerOffAsync(r.Next!.Value); return; }
+        if (r.Step == Step.Act)
+        {
+            var due = r.Next!.Value;
+            if (due.Place is not null && !Settings.PracticeMode) { Sync.CountPowerOff(DateTime.UtcNow); SaveSync(); }
+            _ = PowerOffAsync(due);
+            return;
+        }
         if (_alert is not null) _alert.Countdown(r.Next!.Value, r.ActAt, Settings, now);
     }
 
     private void Warn(Outage o)
     {
         CloseAlert();
-        Log.Write($"Warning shown for outage at {o.Start:g}.");
+        Log.Write($"Warning shown for outage at {o.Start:g}{(o.Place is null ? "" : ", synced")}.");
         _alertFor = o.Start;
         _alert = NewAlert();
         _alert.SkipClicked += () => { MarkHandled(o); Log.Write("Skipped by user."); CloseAlert(); };

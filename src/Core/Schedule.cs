@@ -1,6 +1,11 @@
 namespace LoadShedding.Core;
 
-public readonly record struct Outage(DateTime Start, DateTime End);
+/// <param name="MayPowerOff">False for synced times that only warn.</param>
+/// <param name="Place">The place a synced outage belongs to, or null for the user's own times.</param>
+public readonly record struct Outage(DateTime Start, DateTime End, bool MayPowerOff = true, string? Place = null)
+{
+    public bool Overlaps(Outage o) => Start < o.End && o.Start < End;
+}
 
 /// <summary>A planned outage: either weekly on the given days, or once on a date.</summary>
 public sealed class OutageSlot
@@ -40,4 +45,20 @@ public static class Schedule
 {
     public static Outage? Next(IEnumerable<OutageSlot> slots, DateTime now) =>
         slots.Select(s => s.NextAfter(now)).Where(o => o is not null).OrderBy(o => o!.Value.Start).FirstOrDefault();
+
+    /// <summary>The next outage from the user's own times and the synced ones. Where they overlap, the user's own win.</summary>
+    public static Outage? Next(AppSettings s, SyncState? sync, DateTime now)
+    {
+        var own = Next(s.Slots, now);
+        if (sync is null) return own;
+        var mine = s.Slots.SelectMany(slot => Around(slot, now)).ToList();
+        Outage? synced = sync.Outages(now, s.SyncedPowerOff).Where(o => o.Start > now && !mine.Any(o.Overlaps))
+            .OrderBy(o => o.Start).ThenByDescending(o => o.MayPowerOff).Select(o => (Outage?)o).FirstOrDefault();
+        return own is { } a && (synced is not { } b || a.Start <= b.Start) ? own : synced;
+    }
+
+    private static IEnumerable<Outage> Around(OutageSlot slot, DateTime now)
+    {
+        for (var o = slot.NextAfter(now.AddDays(-1)); o is { } x && x.Start < now.AddDays(8); o = slot.NextAfter(x.Start)) yield return x;
+    }
 }

@@ -19,18 +19,29 @@ The app sits by the clock. Left-click the icon to open it, right-click for optio
 
 If the PC is switched on inside that window, you still get at least 60 seconds to press Skip.
 
+## Sync (optional)
+Choose *Sign in* to get the cut times of the places you saved on [loadshedding.tech](https://loadshedding.tech). Your normal browser opens for this, so the app never sees your password. Times are shown in your PC's own time zone and stay available offline.
+
+Synced times could be wrong, so the app limits what they can do, whatever the server sends:
+- They only warn, unless you tick *Let synced times power off this PC*.
+- Even then, unconfirmed or old timetables never power off a PC.
+- New or changed times only warn for 12 hours, unless you accept them.
+- At most 4 automatic power-offs a day come from synced times.
+- Where they overlap with times you entered yourself, yours win.
+
+The app sends the server its sign-in token and, once, the name of the PC. It never sends which apps you have open or when the PC was shut down.
+
 ## Limits
-- You enter the outage times; they are not downloaded.
 - It must be running. Tick *Start with Windows*.
 - It cannot act while the PC is asleep.
 - Closing an app stops jobs running in it (renders, terminal commands). *Always hibernate* keeps them.
 
 ## Files
-- Settings and log: `%APPDATA%\LoadShedding`. `SaveShortcuts` in `settings.json` lists the apps it saves and their shortcut (`^s` = Ctrl+S, `^+s` = Ctrl+Shift+S).
+- Settings, synced times and log: `%APPDATA%\LoadShedding`. The sign-in token is encrypted for your Windows account. `SaveShortcuts` in `settings.json` lists the apps it saves and their shortcut (`^s` = Ctrl+S, `^+s` = Ctrl+Shift+S).
 - Rebuild: `build.cmd` (.NET 10 SDK). Installer: `build-installer.cmd` (also needs Inno Setup 6). Tests: `dotnet run --project tests`.
 
 ## Status
-Early version (.NET 10). The timing, saving and closing logic has tests; try *Practice mode* before relying on it. Community schedules from [loadshedding.tech](https://loadshedding.tech) are planned and not available yet.
+Early version (.NET 10). The timing, saving and closing logic has tests; try *Practice mode* before relying on it.
 
 ## License
 [MIT](LICENSE)

@@ -3,6 +3,16 @@
 using System.Diagnostics;
 using LoadShedding.Core;
 
+// "sync": signs in to the server in LOADSHEDDING_SERVER and prints what arrives. Prints the address instead of opening a browser.
+if (args is ["sync"])
+{
+    var (client, state) = (new SyncClient(), SyncState.Load());
+    if (!client.SignedIn) await client.SignInAsync(url => { Console.WriteLine(url); Console.Out.Flush(); }, "Test PC", new CancellationTokenSource(60_000).Token);
+    var (result, _) = await client.SyncAsync(state);
+    Console.WriteLine($"{result} {string.Join(" | ", state.Places.Select(p => $"{p.Name} [{p.Trust}] {p.Zone} cuts:{p.Cuts?.Length.ToString() ?? "-"} levels:{p.Levels?.Count.ToString() ?? "-"}"))}");
+    state.Save();
+    return 0;
+}
 Environment.SetEnvironmentVariable("LOADSHEDDING_DATA", Path.Combine(Path.GetTempPath(), "loadshedding-test-log"));
 if (args is ["window", var kind, var file]) { DummyWindow(kind, file); return 0; }
 if (args is ["list"]) { foreach (var g in new WorkloadSaver(new()).OpenWindows().GroupBy(w => w.Process)) Console.WriteLine($"{g.Key} x{g.Count()}"); return 0; }
@@ -42,6 +52,64 @@ Check("woke from sleep: warns again first", sleeper.Tick(At(13, 55), Cfg()).Step
 var undo = new OutageMonitor(); var u = Cfg();
 undo.Tick(At(13, 49, 30), u); u.HandledOutage = At(14, 0); undo.Tick(At(13, 50, 10), u); u.HandledOutage = null;
 Check("undoing a skip warns again first", undo.Tick(At(13, 50, 40), u) is { Step: Step.Warn } w && w.ActAt == At(13, 51, 40));
+
+// Synced times. The place is in Karachi (UTC+5), the PC in Dubai (UTC+4), so 14:00 there is 13:00 here.
+SyncedPlace Area(string trust = "confirmed", params int[][] cuts) => new() { Id = "area/1", Name = "Saddar", Zone = "Asia/Karachi", Trust = trust, Cuts = cuts.Length > 0 ? cuts : [[14 * 60, 60]] };
+SyncState State(SyncedPlace p, bool accepted = true)
+{
+    var st = new SyncState { Here = TimeZoneInfo.FindSystemTimeZoneById("Asia/Dubai") };
+    st.Receive("v1", [p], Utc(day.AddDays(-3)));
+    st.Choice(p).Use = true; st.Choice(p).Accepted = accepted;
+    return st;
+}
+DateTime Utc(DateTime t) => DateTime.SpecifyKind(t, DateTimeKind.Utc);
+AppSettings Synced(bool powerOff = true) => new() { SyncedPowerOff = powerOff };
+Outage? NextOf(AppSettings s, SyncState st, DateTime now) => Schedule.Next(s, st, now);
+
+Check("synced: shown in this PC's time", NextOf(Synced(), State(Area()), At(9, 0)) is { Place: "Saddar", MayPowerOff: true } z && z.Start == At(13, 0) && z.End == At(14, 0));
+Check("synced: only warns by default", NextOf(Synced(false), State(Area()), At(9, 0)) is { MayPowerOff: false });
+foreach (var t in new[] { "open", "old", "nonsense" }) Check($"synced: '{t}' never powers off", NextOf(Synced(), State(Area(t)), At(9, 0)) is { MayPowerOff: false });
+foreach (var t in new[] { "official", "verified" }) Check($"synced: '{t}' may power off", NextOf(Synced(), State(Area(t)), At(9, 0)) is { MayPowerOff: true });
+var unused = State(Area()); unused.Choice(unused.Places[0]).Use = false;
+Check("synced: a place not chosen does nothing", NextOf(Synced(), unused, At(9, 0)) is null);
+
+var moved = State(Area());
+var news = moved.Receive("v2", [Area("confirmed", [15 * 60, 60])], Utc(At(4, 0)));
+Check("changed times: user is told", news.Count == 1);
+Check("changed times: only warn at first", NextOf(Synced(), moved, At(9, 0)) is { MayPowerOff: false } mv && mv.Start == At(14, 0));
+Check("changed times: allowed after 12 hours", moved.MayPowerOff(moved.Places[0], Utc(At(16, 0))) && !moved.MayPowerOff(moved.Places[0], Utc(At(15, 59))));
+Check("changed times: clock set back does not help", !moved.MayPowerOff(moved.Places[0], Utc(At(3, 0))));
+moved.Choose(moved.Places[0], true, null, Utc(At(4, 0)));
+Check("changed times: allowed once accepted", NextOf(Synced(), moved, At(9, 0)) is { MayPowerOff: true });
+Check("same times again: still accepted, no news", moved.Receive("v3", [Area("verified", [15 * 60, 60])], Utc(At(5, 0))).Count == 0 && moved.MayPowerOff(moved.Places[0], Utc(At(5, 0))));
+Check("removed place: user is told, times gone", moved.Receive("v4", [], Utc(At(6, 0))).Count == 1 && NextOf(Synced(), moved, At(9, 0)) is null);
+
+var capped = State(Area()); for (int i = 0; i < SyncState.MaxPowerOffsPerDay; i++) capped.CountPowerOff(Utc(At(1 + i, 0)));
+Check("daily cap: then only warns", NextOf(Synced(), capped, At(9, 0)) is { MayPowerOff: false });
+Check("daily cap: ends after a day", capped.MayPowerOff(capped.Places[0], Utc(At(1, 1).AddDays(1))));
+
+var both = Synced(); both.Slots = [new() { Start = new(13, 30), DurationMinutes = 60, Days = [DayOfWeek.Monday] }];
+Check("own times win where they overlap", NextOf(both, State(Area()), At(9, 0)) is { Place: null } ow && ow.Start == At(13, 30));
+Check("synced times elsewhere still count", NextOf(both, State(Area("confirmed", [10 * 60 + 60, 30])), At(9, 0)) is { Place: "Saddar" });
+
+var level = new SyncedPlace { Id = "feeder/x", Name = "Banni", Zone = "Asia/Karachi", Trust = "official", Levels = new() { ["2"] = [[14 * 60, 60]], ["6"] = [[12 * 60, 60]] } };
+var lev = State(level);
+Check("unknown level: no times are guessed", NextOf(Synced(), lev, At(9, 0)) is null);
+lev.Choose(level, true, "6", Utc(At(1, 0)));
+Check("chosen level is used", NextOf(Synced(), lev, At(9, 0))?.Start == At(11, 0));
+
+Check("over Sunday midnight", NextOf(Synced(), State(Area("confirmed", [7 * 1440 - 60, 120])), At(9, 0)) is { } sun && sun.Start == day.AddDays(6).AddHours(22) && sun.End == day.AddDays(7));
+var ny = Area(); ny.Zone = "America/New_York";
+Check("summer time follows the place", NextOf(Synced(), State(ny), new(2027, 3, 13, 0, 0, 0))?.Start == new DateTime(2027, 3, 15, 22, 0, 0) && NextOf(Synced(), State(ny), new(2027, 3, 2, 0, 0, 0))?.Start == new DateTime(2027, 3, 8, 23, 0, 0));
+Check("bad data is dropped", new[] { Area("confirmed", [-1, 60]), Area("confirmed", [0, 0]), Area("confirmed", [20000, 5]), Area("confirmed", [5]), new SyncedPlace { Id = "a", Name = "b", Zone = "Mars/Base", Cuts = [] }, new SyncedPlace { Id = "a", Name = "b", Zone = "UTC" } }.All(p => !p.IsValid()));
+Check("no power at all: nothing to warn about", NextOf(Synced(), State(Area("confirmed", [0, SyncState.Week])), At(9, 0)) is null);
+
+var watch = new OutageMonitor(); var ws = Synced(false); var wsync = State(Area());
+watch.Tick(At(12, 45), ws, wsync);
+Check("warn-only times never act", Enumerable.Range(1, 14 * 60).All(i => watch.Tick(At(12, 45).AddSeconds(i), ws, wsync).Step == Step.Wait));
+ws.SyncedPowerOff = true;
+Check("allowing power-off late warns again first", watch.Tick(At(12, 59, 1), ws, wsync) is { Step: Step.Warn } late && late.ActAt == At(13, 0, 1));
+
 Check("settings round-trip", AppSettings.Parse(Cfg().ToJson()).ToJson() == Cfg().ToJson());
 
 var dir = Directory.CreateTempSubdirectory("loadshedding-test").FullName;

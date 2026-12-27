@@ -12,6 +12,8 @@ public sealed class AppSettings
     public int NotifyMinutes { get; set; } = 15;
     public int ShutdownMinutes { get; set; } = 10;
     public bool AutoPowerOff { get; set; } = true;
+    /// <summary>Whether times synced from loadshedding.tech may power off this PC. Otherwise they only warn.</summary>
+    public bool SyncedPowerOff { get; set; }
     public PowerMode Mode { get; set; } = PowerMode.Shutdown;
     /// <summary>Practice mode: go through the motions, but touch no app and never power off.</summary>
     public bool PracticeMode { get; set; }

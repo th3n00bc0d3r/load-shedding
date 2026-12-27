@@ -25,6 +25,7 @@ public partial class MainWindow : Window
         HibernateMode.IsChecked = s.Mode == PowerMode.Hibernate;
         SyncToggles();
         RefreshSlots();
+        RefreshSync();
     }
 
     /// <summary>Shows the settings that can also be changed from the tray menu.</summary>
@@ -40,15 +41,110 @@ public partial class MainWindow : Window
         if (next is not { } o)
         {
             NextHeading.Text = "No outages scheduled";
-            NextDetail.Text = "Add your area's outage times below.";
+            NextDetail.Text = "Sign in to sync your area's times, or add them below.";
             return;
         }
         var s = _app.Settings;
         NextHeading.Text = $"Next outage in {AlertWindow.Span(o.Start - now)}";
-        NextDetail.Text = $"{o.Start:dddd HH:mm} to {o.End:HH:mm}. " + (handled ? "Already handled or skipped; no further action."
-            : $"Warning at {o.Start.AddMinutes(-s.NotifyMinutes):HH:mm}" + (s.AutoPowerOff ? $", power-off at {o.Start.AddMinutes(-s.ShutdownMinutes):HH:mm}." : "."))
+        NextDetail.Text = $"{o.Start:dddd HH:mm} to {o.End:HH:mm}{(o.Place is null ? "" : ", " + o.Place)}. " + (handled ? "Already handled or skipped; no further action."
+            : $"Warning at {o.Start.AddMinutes(-s.NotifyMinutes):HH:mm}" + (s.AutoPowerOff && o.MayPowerOff ? $", power-off at {o.Start.AddMinutes(-s.ShutdownMinutes):HH:mm}." : s.AutoPowerOff ? ". These synced times only warn." : "."))
             + (s.PracticeMode ? " Practice mode is on." : "");
     }
+
+    /// <summary>Shows the account, the synced places and what each may do.</summary>
+    public void RefreshSync()
+    {
+        bool on = _app.SignedIn;
+        var sync = _app.Sync;
+        var places = sync.Places;
+        SyncIntro.Visibility = Seen(!on && places.Count == 0);
+        SignInButton.Visibility = Seen(!on);
+        SignInButton.Content = _app.SigningIn ? "Cancel sign-in" : "Sign in";
+        PlacesButton.Visibility = SyncButton.Visibility = Seen(on);
+        SignOutButton.Visibility = Seen(on || places.Count > 0);
+        SignOutButton.Content = on ? "Sign out" : "Remove synced times";
+        SyncedPowerBox.Visibility = SyncedPowerNote.Visibility = Seen(places.Count > 0);
+        SyncedPowerBox.IsChecked = _app.Settings.SyncedPowerOff;
+
+        string text = _app.SyncStatus;
+        if (sync.SyncedAt is { } at && DateTime.UtcNow - at > SyncState.Outdated) text = $"These times were last updated on {at.ToLocalTime():d MMMM}. They may be out of date. " + text;
+        if (on && places.Count == 0 && sync.SyncedAt is not null) text = "You have no saved places yet. Choose them on the website, then sync. " + text;
+        SyncText.Text = text;
+        SyncText.Visibility = Seen(text != "");
+
+        PlacePanel.Children.Clear();
+        foreach (var p in places) PlacePanel.Children.Add(PlaceRow(p));
+    }
+
+    private static Visibility Seen(bool on) => on ? Visibility.Visible : Visibility.Collapsed;
+
+    private StackPanel PlaceRow(SyncedPlace p)
+    {
+        var sync = _app.Sync;
+        var choice = sync.Choice(p);
+        var row = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var use = new CheckBox { Content = new TextBlock { Text = p.Name, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap }, IsChecked = choice.Use };
+        use.Click += (_, _) => Choose(p, use.IsChecked == true, choice.Level);
+        row.Children.Add(use);
+
+        void Line(string text, double opacity = 0.75) => row.Children.Add(new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 13, Opacity = opacity, Margin = new Thickness(28, 0, 0, 2) });
+        Line(p.Trust switch
+        {
+            "official" => $"Official timetable: {p.Source}, {p.Edition:MMMM yyyy}.",
+            "old" => $"Official timetable: {p.Source}, {p.Edition:MMMM yyyy}. It is old, so it only warns.",
+            "verified" => "Checked by a moderator.",
+            "confirmed" => "Confirmed by people nearby.",
+            _ => "Not confirmed yet, so it only warns.",
+        });
+
+        if (p.Levels is { } levels)
+        {
+            var line = new WrapPanel { Margin = new Thickness(28, 4, 0, 4) };
+            line.Children.Add(new TextBlock { Text = "Hours cut a day where you live", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+            var box = new ComboBox { MinWidth = 110 };
+            System.Windows.Automation.AutomationProperties.SetName(box, "Hours cut a day in " + p.Name);
+            box.Items.Add(new ComboBoxItem { Content = "Choose" });
+            foreach (var key in levels.Keys.OrderBy(int.Parse)) box.Items.Add(new ComboBoxItem { Content = key + " hours", Tag = key });
+            box.SelectedItem = box.Items.OfType<ComboBoxItem>().First(i => (string?)i.Tag == choice.Level);
+            box.SelectionChanged += (_, _) => Choose(p, choice.Use, (string?)((ComboBoxItem)box.SelectedItem).Tag);
+            line.Children.Add(box);
+            row.Children.Add(line);
+        }
+        if (!choice.Use) return row;
+
+        if (sync.CutsOf(p) is not { } cuts) { Line("Choose the hours above to get warnings.", 1); return row; }
+        var today = DateTime.Today;
+        var list = sync.Outages(DateTime.Now, false, p).Where(o => o.End > today && o.Start < today.AddDays(1)).OrderBy(o => o.Start).Select(o => $"{o.Start:HH:mm}–{o.End:HH:mm}").ToList();
+        Line(cuts.Length == 0 ? "No cut times are known yet." : list.Count == 0 ? "No cuts today." : "Today: " + string.Join(", ", list));
+        if (_app.Settings.SyncedPowerOff && p.IsTrusted && sync.IsSettling(p, DateTime.UtcNow))
+        {
+            var line = new WrapPanel { Margin = new Thickness(28, 4, 0, 0) };
+            line.Children.Add(new TextBlock { Text = $"New times. They only warn until {(choice.TimesSince + SyncState.Settling).ToLocalTime():ddd HH:mm}.", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) });
+            var accept = new Button { Content = "Accept now" };
+            accept.Click += (_, _) => Choose(p, true, choice.Level);
+            line.Children.Add(accept);
+            row.Children.Add(line);
+        }
+        return row;
+    }
+
+    private void Choose(SyncedPlace p, bool use, string? level)
+    {
+        _app.Sync.Choose(p, use, level, DateTime.UtcNow);
+        _app.SaveSync();
+        RefreshSync();
+    }
+
+    private void OnSyncedPower(object sender, RoutedEventArgs e)
+    {
+        _app.Change(() => _app.Settings.SyncedPowerOff = SyncedPowerBox.IsChecked == true);
+        RefreshSync();
+    }
+    private void OnSignIn(object sender, RoutedEventArgs e) => _ = _app.SignInAsync();
+    private void OnSync(object sender, RoutedEventArgs e) => _ = _app.SyncNowAsync();
+    private void OnSignOut(object sender, RoutedEventArgs e) => _ = _app.SignOutAsync();
+    private void OnPlaces(object sender, RoutedEventArgs e) =>
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(SyncClient.Server + "/account") { UseShellExecute = true });
 
     private void RefreshSlots()
     {

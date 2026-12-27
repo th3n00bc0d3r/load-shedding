@@ -8,7 +8,7 @@
     <TextBlock FontSize="14" TextWrapping="Wrap" TextAlignment="Center" Margin="0,16,0,0"
                Text="Warns you before a scheduled power cut, saves your work, and powers off your PC safely." />
     <TextBlock FontSize="12" Opacity="0.7" TextWrapping="Wrap" TextAlignment="Center" Margin="0,10,0,0"
-               Text="Your schedule and settings stay on this PC. Nothing is sent online." />
+               Text="Your own times and settings stay on this PC. If you sign in, the app fetches the times of your saved places from loadshedding.tech." />
     <UniformGrid Rows="1" Margin="-4,20,-4,0">
       <Button Content="Settings folder" Margin="4,0" HorizontalAlignment="Stretch" Click="OnFolder" />
       <Button Content="Close" Margin="4,0" HorizontalAlignment="Stretch" IsCancel="True" IsDefault="True" Click="OnClose"

@@ -41,11 +41,11 @@ public partial class AlertWindow : Window
 
     public void Countdown(Outage o, DateTime? actAt, AppSettings s, DateTime now)
     {
-        Heading.Text = $"Power goes off in {Span(o.Start - now)}";
+        Heading.Text = $"Power goes off in {Span(o.Start - now)}" + (o.Place is { } place ? $" in {place}" : "");
         string verb = s.Mode == PowerMode.Shutdown ? "shutting down" : "hibernating";
         Body.Text = actAt is { } at
             ? $"Saving your work and {verb} in {Span(at - now)}" + (s.PracticeMode ? " (practice)" : "")
-            : "Automatic power-off is off. Save your work and shut down yourself.";
+            : (s.AutoPowerOff && !o.MayPowerOff ? "These synced times only warn." : "Automatic power-off is off.") + " Save your work and shut down yourself.";
         Skip.Content = actAt is null ? "Dismiss" : "Skip this time";
 
         var left = (actAt ?? o.Start) - now;
